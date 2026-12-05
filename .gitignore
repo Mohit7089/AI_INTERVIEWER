@@ -125,6 +125,23 @@ ai_proctoring/reports/*.png
 ai_proctoring/reports/*.pdf
 
 # ==============================
+# whisper1-api 
+# ==============================
+# Python virtual environments
+whisper-api/venv/
+whisper-api/.venv/
+
+# Python cache
+whisper-api/__pycache__/
+whisper-api/**/*.pyc
+
+# Environment variables
+whisper-api/.env
+
+# Downloaded model cache (if stored inside project)
+whisper-api/models/
+
+# ==============================
 # Python Models (Optional)
 # ==============================
 # Uncomment only if you don't want to upload trained models.
