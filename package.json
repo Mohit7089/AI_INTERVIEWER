@@ -9,7 +9,8 @@
     "resume": "cd resume-analyzer-api && venv\\Scripts\\python.exe app.py",
     "proctoring": "cd ai_proctoring && .venv\\Scripts\\uvicorn.exe main:app --host 0.0.0.0 --port 8001 --reload",
     "confidence": "cd Audio_Confidence && venv\\Scripts\\python.exe main.py",
-    "dev": "concurrently -k -n CLIENT,SERVER,RESUME,PROCTOR,AUDIO -c blue,green,yellow,magenta,red \"npm run client\" \"npm run server\" \"npm run resume\" \"npm run proctoring\" \"npm run confidence\""
+    "whisper": "cd whisper-api && venv\\Scripts\\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8006 --reload",
+    "dev": "concurrently -k -n CLIENT,SERVER,RESUME,PROCTOR,AUDIO,WHISPER -c blue,green,yellow,magenta,red,cyan \"npm run client\" \"npm run server\" \"npm run resume\" \"npm run proctoring\" \"npm run confidence\" \"npm run whisper\""
   },
   "repository": {
     "type": "git",
@@ -19,10 +20,6 @@
   "author": "",
   "license": "ISC",
   "type": "commonjs",
-  "bugs": {
-    "url": "https://github.com/brahmananda-bhoi/AI_INTERVIEWER/issues"
-  },
-  "homepage": "https://github.com/brahmananda-bhoi/AI_INTERVIEWER#readme",
   "devDependencies": {
     "concurrently": "^10.0.3"
   },
