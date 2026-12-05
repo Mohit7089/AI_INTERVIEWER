@@ -7,6 +7,7 @@ import FormData from "form-data";
 import ffmpeg from "fluent-ffmpeg";
 import ffmpegInstaller from "@ffmpeg-installer/ffmpeg";
 import path from "path";
+import { transcribeAudio } from "../services/whisper.service.js";
 
 ffmpeg.setFfmpegPath(ffmpegInstaller.path);
 
@@ -73,6 +74,52 @@ export const submitAudio = async (req, res) => {
     if (wavPath) fs.unlink(wavPath, () => {});
   }
 };
+
+
+export const transcribeSpeech = async (req, res) => {
+    let filePath = null;
+
+    try {
+        if (!req.file) {
+            return res.status(400).json({
+                message: "No audio file uploaded"
+            });
+        }
+
+        filePath = req.file.path;
+
+        const fileBuffer = fs.readFileSync(filePath);
+
+        const result = await transcribeAudio(
+            fileBuffer,
+            req.file.originalname || "answer.webm"
+        );
+
+        return res.status(200).json({
+            transcript: result.transcript,
+            language: result.language,
+            language_probability: result.language_probability
+        });
+
+    } catch (error) {
+        console.error("Transcription controller error:", error);
+
+        return res.status(500).json({
+            message: "Transcription failed",
+            transcript: ""
+        });
+
+    } finally {
+        if (filePath && fs.existsSync(filePath)) {
+            fs.unlink(filePath, (err) => {
+                if (err) {
+                    console.error("Temporary audio cleanup failed:", err);
+                }
+            });
+        }
+    }
+};
+
 
 export const analyzeResume = async (req, res) => {
   try {

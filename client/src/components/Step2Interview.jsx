@@ -22,8 +22,9 @@ function Step2Interview({ interviewData, onFinish }) {
 
   const [isMicOn, setIsMicOn] = useState(true);
   
-  const recognitionRef = useRef(null);
   const [isAIPlaying, setIsAIPlaying] = useState(false);
+
+  const transcriptionVersionRef = useRef(0);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answer, setAnswer] = useState("");
@@ -46,7 +47,12 @@ function Step2Interview({ interviewData, onFinish }) {
   const mediaRecorderRef = useRef(null);
   const audioChunksRef = useRef([]);
   const isAudioRecordingRef = useRef(false); // whether a recorder exists for the current question
-
+  
+  // Live transcription
+  const liveTranscriptionIntervalRef = useRef(null);
+  const transcriptionInFlightRef = useRef(false);
+  const transcriptionPendingRef = useRef(false);
+  const manualEditRef = useRef(false);
 
   const videoRef = useRef(null);
   const currentQuestion = dynamicQuestion || questions[currentIndex];
@@ -117,57 +123,193 @@ function Step2Interview({ interviewData, onFinish }) {
 
   const videoSource = voiceGender === "male" ? maleVideo : femaleVideo;
 
-  // ── Acquire mic stream once on mount (used for MediaRecorder, separate
-  //    from webkitSpeechRecognition which grabs its own internal stream) ──
+  // Acquire one microphone stream for recording and transcription.
   useEffect(() => {
     navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
     }).then(stream => {
       streamRef.current = stream;
-    }).catch(err => console.log("Mic permission error:", err));
+    }).catch(err => console.error("Mic permission error:", err));
 
     return () => {
       streamRef.current?.getTracks().forEach(t => t.stop());
     };
   }, []);
 
+
+const transcribeBlob = async (blob) => {
+    if (!blob || blob.size === 0) return null;
+
+    const formData = new FormData();
+
+    formData.append(
+        "audio",
+        blob,
+        `live_answer_${Date.now()}.webm`
+    );
+
+    const response = await axios.post(
+        ServerUrl + "/api/interview/transcribe",
+        formData,
+        { withCredentials: true }
+    );
+
+    return response.data.transcript?.trim() || "";
+};
+
+
+const sendLiveTranscription = async () => {
+    if (transcriptionInFlightRef.current) {
+        transcriptionPendingRef.current = true;
+        return;
+    }
+
+    if (
+        !isAudioRecordingRef.current ||
+        audioChunksRef.current.length === 0 ||
+        manualEditRef.current
+    ) {
+        return;
+    }
+
+    transcriptionInFlightRef.current = true;
+    const requestVersion = transcriptionVersionRef.current;
+
+    try {
+        const snapshot = new Blob(
+            [...audioChunksRef.current],
+            { type: mediaRecorderRef.current?.mimeType || "audio/webm" }
+        );
+
+        const transcript = await transcribeBlob(snapshot);
+
+        if (
+            transcript &&
+            !manualEditRef.current &&
+            requestVersion === transcriptionVersionRef.current
+        ) {
+            setAnswer(transcript);
+        }
+    } catch (error) {
+        console.error("Live transcription error:", error);
+    } finally {
+        transcriptionInFlightRef.current = false;
+
+        if (transcriptionPendingRef.current) {
+            transcriptionPendingRef.current = false;
+
+            if (
+                isAudioRecordingRef.current &&
+                !manualEditRef.current &&
+                requestVersion === transcriptionVersionRef.current
+            ) {
+                // Send the latest cumulative snapshot after the current request finishes.
+                void sendLiveTranscription();
+            }
+        }
+    }
+};
+
+
+const startLiveTranscription = () => {
+    if (liveTranscriptionIntervalRef.current) return;
+
+    liveTranscriptionIntervalRef.current = setInterval(() => {
+        sendLiveTranscription();
+    }, 6000);
+};
+
+
+const stopLiveTranscription = () => {
+    if (liveTranscriptionIntervalRef.current) {
+        clearInterval(liveTranscriptionIntervalRef.current);
+        liveTranscriptionIntervalRef.current = null;
+    }
+
+    transcriptionPendingRef.current = false;
+};
+
+
   // ── Start a fresh recorder for a new question ───────────────────────────
   const startAudioRecording = () => {
-    if (!streamRef.current) return;
-    if (isAudioRecordingRef.current) return; // already recording this question
+    if (!streamRef.current || isAudioRecordingRef.current) return;
 
+    if (typeof MediaRecorder === "undefined") {
+      console.error("MediaRecorder is not supported by this browser.");
+      return;
+    }
+
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : MediaRecorder.isTypeSupported("audio/webm")
+        ? "audio/webm"
+        : "";
+
+    if (!mimeType) {
+      console.error("This browser does not support a compatible WebM audio format.");
+      return;
+    }
+
+    transcriptionVersionRef.current++;
     audioChunksRef.current = [];
-    const recorder = new MediaRecorder(streamRef.current, { mimeType: "audio/webm" });
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) audioChunksRef.current.push(e.data);
-    };
-    recorder.start();
-    mediaRecorderRef.current = recorder;
-    isAudioRecordingRef.current = true;
+
+    try {
+      const recorder = new MediaRecorder(streamRef.current, { mimeType });
+
+      recorder.ondataavailable = (event) => {
+        if (event.data && event.data.size > 0) {
+          audioChunksRef.current.push(event.data);
+        }
+      };
+
+      recorder.onerror = (event) => {
+        console.error("Audio recording error:", event.error || event);
+      };
+
+      recorder.start(1000);
+      mediaRecorderRef.current = recorder;
+      isAudioRecordingRef.current = true;
+      startLiveTranscription();
+    } catch (error) {
+      console.error("Unable to start audio recording:", error);
+      isAudioRecordingRef.current = false;
+    }
   };
 
   // ── Pause/resume around AI-speaking gaps, so one question = one blob ───
   const pauseAudioRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "recording") {
-      mediaRecorderRef.current.pause();
-    }
+      stopLiveTranscription();
+
+      if (
+          mediaRecorderRef.current &&
+          mediaRecorderRef.current.state === "recording"
+      ) {
+          mediaRecorderRef.current.pause();
+      }
   };
 
   const resumeAudioRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state === "paused") {
-      mediaRecorderRef.current.resume();
+    if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state === "paused"
+    ) {
+        mediaRecorderRef.current.resume();
+        startLiveTranscription();
     }
-  };
+};
 
   // ── Stop recording and return the finished blob for this question ──────
   const stopAudioRecordingAndGetBlob = () => {
+    stopLiveTranscription();
     return new Promise((resolve) => {
       if (!mediaRecorderRef.current || !isAudioRecordingRef.current) {
         resolve(null);
         return;
       }
       mediaRecorderRef.current.onstop = () => {
-        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+        const blob = new Blob(audioChunksRef.current, {
+          type: mediaRecorderRef.current?.mimeType || "audio/webm"
+        });
         audioChunksRef.current = [];
         isAudioRecordingRef.current = false;
         resolve(blob);
@@ -187,8 +329,7 @@ function Step2Interview({ interviewData, onFinish }) {
       formData.append("question", currentQuestion.question); 
 
       await axios.post(ServerUrl + "/api/interview/submit-audio", formData, {
-        withCredentials: true,
-        headers: { "Content-Type": "multipart/form-data" }
+        withCredentials: true
       });
     } catch (err) {
       // Non-fatal: confidence analysis failing shouldn't block the interview flow
@@ -234,7 +375,7 @@ function Step2Interview({ interviewData, onFinish }) {
 
 
 
-        if (isMicOn) {
+        if (isMicOnRef.current && !isIntroPhase) {
           startMic();
         }
         setTimeout(() => {
@@ -276,7 +417,7 @@ function Step2Interview({ interviewData, onFinish }) {
 
         await speakText(currentQuestion.question);
 
-        if (isMicOn) {
+        if (isMicOnRef.current) {
           startMic();
         }
       }
@@ -288,189 +429,147 @@ function Step2Interview({ interviewData, onFinish }) {
 
   }
   , [selectedVoice, isIntroPhase, currentIndex, dynamicQuestion])
-  useEffect(() => {
-  isMicOnRef.current = isMicOn;
-}, [isMicOn]);
+  
 
 
-
-  useEffect(() => {
-    if (isIntroPhase) return;
-    if (!currentQuestion) return;
-
-    
-    const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(timer)
-          return 0;
-        }
-        return prev - 1
-
-      })
-    }, 1000);
-
-    return () => clearInterval(timer)
-
-  }, [isIntroPhase, currentIndex , dynamicQuestion])
-  useEffect(() => {
-  isMicOnRef.current = isMicOn;
-}, [isMicOn]);
 
 useEffect(() => {
-  if (isIntroPhase) return;
-  if (!currentQuestion) return;
+  if (isIntroPhase || !currentQuestion) return;
 
   setTimeLeft(currentQuestion.timeLimit || 90);
 
   const timer = setInterval(() => {
-    setTimeLeft(prev => {
-      if (prev <= 1) {
-        clearInterval(timer);
-        return 0;
-      }
-      return prev - 1;
-    });
+    setTimeLeft((previous) => Math.max(previous - 1, 0));
   }, 1000);
 
   return () => clearInterval(timer);
-
-}, [currentIndex, dynamicQuestion]);
-useEffect(() => {
-  isMicOnRef.current = isMicOn;
-}, [isMicOn]);
-
-
-  useEffect(() => {
-    if (!("webkitSpeechRecognition" in window)) return;
-
-    const recognition = new window.webkitSpeechRecognition();
-    recognition.lang = "en-US";
-    recognition.continuous = true;
-    recognition.interimResults = false;
-
-    recognition.onresult = (event) => {
-      const transcript =
-        event.results[event.results.length - 1][0].transcript;
-
-      setAnswer((prev) => prev + " " + transcript);
-    };
-recognition.onend = () => {
-  if (!isMicOnRef.current) return;
-
-  setTimeout(() => {
-    try {
-      recognition.start();
-    } catch (err) {}
-  }, 300);
-};
-
-    recognitionRef.current = recognition;
-
-  }, []);
-  useEffect(() => {
-  isMicOnRef.current = isMicOn;
-}, [isMicOn]);
+}, [isIntroPhase, currentIndex, dynamicQuestion]);
 
 
   const startMic = () => {
-    if (recognitionRef.current && !isAIPlaying) {
-      try {
-        recognitionRef.current.start();
-      } catch { }
-    }
-    // Audio recording: start fresh for a new question, resume if just paused
-    // for an AI-speaking gap within the same question.
-    if (!isAudioRecordingRef.current) {
-      startAudioRecording();
-    } else {
-      resumeAudioRecording();
-    }
+      if (!streamRef.current) return;
+
+      if (!isAudioRecordingRef.current) {
+          startAudioRecording();
+      } else {
+          resumeAudioRecording();
+      }
   };
 
   const stopMic = () => {
-    if (recognitionRef.current) {
-      recognitionRef.current.stop();
-    }
-    // Pause (not stop) so the question's audio stays a single clip —
-    // actual stop only happens at submitAnswer/finishInterview time.
-    pauseAudioRecording();
+      pauseAudioRecording();
   };
+
   const toggleMic = () => {
-    if (isMicOn) {
-      stopMic();
+    const nextMicState = !isMicOnRef.current;
+    isMicOnRef.current = nextMicState;
+    setIsMicOn(nextMicState);
+
+    if (nextMicState) {
+      if (!isAIPlaying && !isIntroPhase) startMic();
     } else {
-      startMic();
+      stopMic();
     }
-    setIsMicOn(!isMicOn);
   };
 
 
-  const submitAnswer = async () => {
-    
-    if (isSubmitting) return;
-    stopMic()
-    setIsSubmitting(true)
 
-    // Finalize this question's audio clip and send it for confidence analysis
-    // (fire-and-forget — doesn't block the score/feedback flow below)
-    const questionIdForAudio = currentQuestion?.id ?? currentQuestion?.question;
-    stopAudioRecordingAndGetBlob().then((blob) => {
-      submitAudioForConfidence(blob, questionIdForAudio);
-    });
+const submitAnswer = async () => {
+      if (isSubmitting) return;
 
-    try {
-      const result = await axios.post(ServerUrl + "/api/interview/submit-answer", {
-  interviewId,
-  question: currentQuestion.question,
-  answer,
-  timeTaken: currentQuestion.timeLimit - timeLeft,
-  keywords: currentQuestion.keywords || []
-}, { withCredentials: true })
+      stopMic();
+      stopLiveTranscription();
 
-// ✅ Score the current question FIRST
-setScore(result.data.score);
-setTotalScore(prev => prev + result.data.score);
+      // Invalidate any outstanding live transcription response.
+      transcriptionVersionRef.current++;
 
-// Then show follow-up if there is one
-if (result.data.nextQuestion && followUpCount < 1) {
+      setIsSubmitting(true);
 
-  setDynamicQuestion({
-    id: Date.now(),
-    question: result.data.nextQuestion,
-    timeLimit: 90,
-    keywords: currentQuestion.keywords || []
-  });
+      try {
+          const questionForSubmission = currentQuestion;
+          let finalAnswer = answer;
 
-  setFollowUpCount(prev => prev + 1);
+          // Stop recording and collect the complete audio.
+          const audioBlob = await stopAudioRecordingAndGetBlob();
 
-  setAnswer("");
-  setFeedback("");
-  setTimeLeft(90);
+          if (audioBlob && audioBlob.size > 0) {
 
-  setTimeout(() => {
-    if (isMicOn) startMic();
-  }, 500);
+              // Preserve your existing audio confidence analysis.
+              submitAudioForConfidence(
+                  audioBlob,
+                  questionForSubmission.question
+              );
 
-  setIsSubmitting(false);
-  return;
-}
+              // Obtain the final transcription.
+              if (!manualEditRef.current) {
+                  try {
+                      const finalTranscript = await transcribeBlob(audioBlob);
 
-setScore(result.data.score); // current question
-setTotalScore(prev => prev + result.data.score); // total score
-// setFeedback(result.data.feedback);
-// await speakText(result.data.feedback);
-handleNext();
-setIsSubmitting(false);
-    } catch (error) {
-console.log(error)
-setIsSubmitting(false)
-    }
-  }
+                      if (finalTranscript) {
+                          finalAnswer = finalTranscript;
+                          setAnswer(finalTranscript);
+                      }
+                  } catch (error) {
+                      console.error(
+                          "Final transcription failed:",
+                          error
+                      );
+                  }
+              }
+          }
+
+          // Submit the final answer for AI evaluation.
+          const result = await axios.post(
+              ServerUrl + "/api/interview/submit-answer",
+              {
+                  interviewId,
+                  question: questionForSubmission.question,
+                  answer: finalAnswer,
+                  timeTaken:
+                      questionForSubmission.timeLimit - timeLeft,
+                  keywords: questionForSubmission.keywords || []
+              },
+              { withCredentials: true }
+          );
+
+          setScore(result.data.score);
+          setTotalScore(prev => prev + result.data.score);
+
+          if (result.data.nextQuestion && followUpCount < 1) {
+
+              setDynamicQuestion({
+                  id: Date.now(),
+                  question: result.data.nextQuestion,
+                  timeLimit: 90,
+                  keywords: questionForSubmission.keywords || []
+              });
+
+              setFollowUpCount(prev => prev + 1);
+
+              setAnswer("");
+              manualEditRef.current = false;
+
+              setFeedback("");
+              setTimeLeft(90);
+
+              setIsSubmitting(false);
+              return;
+          }
+
+          handleNext();
+          setIsSubmitting(false);
+
+      } catch (error) {
+          console.error("Answer submission failed:", error);
+          setIsSubmitting(false);
+      }
+  };
+
 
 const handleNext = async () => {
   setAnswer("");
   setFeedback("");
+  manualEditRef.current = false;
 
   // 🔥 FOLLOW-UP CASE
   if (dynamicQuestion) {
@@ -512,36 +611,28 @@ const handleNext = async () => {
 
 
 useEffect(() => {
-  if (isIntroPhase) return;
-  if (!currentQuestion) return;
-
-  // 🔥 ADD THIS
-  if (dynamicQuestion) return;
-
+  if (isIntroPhase || !currentQuestion) return;
   if (timeLeft === 0 && !isSubmitting && !feedback) {
     submitAnswer();
   }
-}
-, [timeLeft]);
-useEffect(() => {
-  isMicOnRef.current = isMicOn;
-}, [isMicOn]);
+}, [timeLeft, isIntroPhase, currentIndex, dynamicQuestion, isSubmitting, feedback]);
+
 
   useEffect(() => {
     return () => {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-        recognitionRef.current.abort();
-      }
+        stopLiveTranscription();
 
-      window.speechSynthesis.cancel();
+        if (mediaRecorderRef.current?.state !== "inactive") {
+            mediaRecorderRef.current?.stop();
+        }
+
+        window.speechSynthesis.cancel();
+
+        streamRef.current?.getTracks().forEach(track => {
+            track.stop();
+        });
     };
   }, []);
-  useEffect(() => {
-  if (currentIndex >= questions.length) {
-    finishInterview();
-  }
-}, [currentIndex]);
 
 
 
@@ -627,9 +718,30 @@ useEffect(() => {
             <div className='text-base sm:text-lg font-semibold text-gray-800 leading-relaxed '>{currentQuestion?.question}</div>
           </div>)
           }
+          <div className="flex items-center gap-2 mb-2 text-sm text-gray-500">
+              {isMicOn && !isAIPlaying ? (
+                  <>
+                      <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
+                      Listening for your answer...
+                  </>
+              ) : isAIPlaying ? (
+                  <>
+                      <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                      AI is speaking...
+                  </>
+              ) : (
+                  <>
+                      <span className="w-2 h-2 rounded-full bg-gray-400" />
+                      Microphone paused
+                  </>
+              )}
+          </div>
           <textarea
-            placeholder="Type your answer here..."
-            onChange={(e) => setAnswer(e.target.value)}
+            placeholder="Your answer will appear here as you speak..."
+                        onChange={(e) => {
+                manualEditRef.current = true;
+                setAnswer(e.target.value);
+            }}
             value={answer}
             className="flex-1 bg-gray-100 p-4 sm:p-6 rounded-2xl resize-none outline-none border border-gray-200 focus:ring-2 focus:ring-emerald-500 transition text-gray-800" />
 
