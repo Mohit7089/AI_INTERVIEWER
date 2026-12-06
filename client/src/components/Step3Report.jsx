@@ -381,17 +381,31 @@ function Step3Report({ report }) {
                     </div>
                   </div>
 
-                  <div className='bg-green-50 border border-green-200 p-4 rounded-lg'>
-                    <p className='text-xs text-green-600 font-semibold mb-1'>
-                      AI Feedback
-                    </p>
-                    <p className='text-sm text-gray-700 leading-relaxed'>
+                  
+                  <div className='space-y-3'>
+                    <div className='bg-blue-50 border border-blue-200 p-4 rounded-lg'>
+                      <p className='text-xs text-blue-600 font-semibold mb-1'>
+                        Your Answer
+                      </p>
+                      <p className='text-sm text-gray-700 leading-relaxed whitespace-pre-wrap'>
+                        {q.answer?.trim()
+                          ? q.answer
+                          : "No answer submitted for this question."}
+                      </p>
+                    </div>
 
-                      {q.feedback && q.feedback.trim() !== ""
-                        ? q.feedback
-                        : "No feedback available for this question."}
-                    </p>
+                    <div className='bg-green-50 border border-green-200 p-4 rounded-lg'>
+                      <p className='text-xs text-green-600 font-semibold mb-1'>
+                        AI Feedback
+                      </p>
+                      <p className='text-sm text-gray-700 leading-relaxed'>
+                        {q.feedback && q.feedback.trim() !== ""
+                          ? q.feedback
+                          : "No feedback available for this question."}
+                      </p>
+                    </div>
                   </div>
+
 
                 </div>
                 {(q.followUps || []).map((f, j) => (

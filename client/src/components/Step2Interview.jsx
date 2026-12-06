@@ -709,14 +709,38 @@ useEffect(() => {
           </h2>
 
 
-          {!isIntroPhase && (<div className='relative mb-6 bg-gray-50 p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm'>
-            <p className='text-xs sm:text-sm text-gray-400 mb-2'>
-              Question {currentIndex + 1} of {questions.length}
-            </p>
+          {!isIntroPhase && (
+            <div className='relative mb-6 bg-gray-50 p-4 sm:p-6 rounded-2xl border border-gray-200 shadow-sm'>
 
-            <div className='text-base sm:text-lg font-semibold text-gray-800 leading-relaxed '>{currentQuestion?.question}</div>
-          </div>)
-          }
+              <div className="flex items-center justify-between gap-3 mb-3">
+                <p className='text-xs sm:text-sm text-gray-400'>
+                  Question {currentIndex + 1} of {questions.length}
+                </p>
+
+                <span className={`text-xs font-semibold px-3 py-1 rounded-full ${
+                  dynamicQuestion
+                    ? "bg-purple-100 text-purple-700"
+                    : "bg-emerald-100 text-emerald-700"
+                }`}>
+                  {dynamicQuestion ? "Follow-up Question" : "Main Question"}
+                </span>
+              </div>
+
+              <div className='text-base sm:text-lg font-semibold text-gray-800 leading-relaxed'>
+                {currentQuestion?.question}
+              </div>
+
+              <div className="mt-4 pt-3 border-t border-gray-200 flex items-center justify-between">
+                <span className="text-xs text-gray-500">
+                  Follow-up Questions
+                </span>
+                <span className="text-xs font-semibold text-gray-700">
+                  {followUpCount} / 1
+                </span>
+              </div>
+
+            </div>
+          )}
           <div className="flex items-center gap-2 mb-2 text-sm text-gray-500">
               {isMicOn && !isAIPlaying ? (
                   <>
