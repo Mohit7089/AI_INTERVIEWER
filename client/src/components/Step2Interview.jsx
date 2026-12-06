@@ -25,6 +25,8 @@ function Step2Interview({ interviewData, onFinish }) {
   const [isAIPlaying, setIsAIPlaying] = useState(false);
 
   const transcriptionVersionRef = useRef(0);
+  // Track confidence requests that are still saving results on the backend.
+  const pendingConfidenceRequestsRef = useRef(new Set());
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [answer, setAnswer] = useState("");
@@ -476,101 +478,89 @@ useEffect(() => {
 
 
 const submitAnswer = async () => {
-      if (isSubmitting) return;
+    if (isSubmitting) return;
 
-      stopMic();
-      stopLiveTranscription();
+    stopMic();
+    stopLiveTranscription();
+    transcriptionVersionRef.current++;
+    setIsSubmitting(true);
 
-      // Invalidate any outstanding live transcription response.
-      transcriptionVersionRef.current++;
+    try {
+        const questionForSubmission = currentQuestion;
+        let finalAnswer = answer;
+        const audioBlob = await stopAudioRecordingAndGetBlob();
 
-      setIsSubmitting(true);
+        if (audioBlob && audioBlob.size > 0) {
+            // Start confidence analysis in the background. Do not make the
+            // candidate wait for it before submitting their answer.
+            const confidencePromise = submitAudioForConfidence(
+                audioBlob,
+                questionForSubmission.question,
+                dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
+                Boolean(dynamicQuestion)
+            );
 
-      try {
-          const questionForSubmission = currentQuestion;
-          let finalAnswer = answer;
+            pendingConfidenceRequestsRef.current.add(confidencePromise);
+            confidencePromise.then(() => {
+                pendingConfidenceRequestsRef.current.delete(confidencePromise);
+            });
 
-          // Stop recording and collect the complete audio.
-          const audioBlob = await stopAudioRecordingAndGetBlob();
+            // Only final transcription is awaited before AI answer evaluation.
+            const finalTranscript = !manualEditRef.current
+                ? await transcribeBlob(audioBlob).catch(error => {
+                    console.error("Final transcription failed:", error);
+                    return "";
+                })
+                : "";
 
-          if (audioBlob && audioBlob.size > 0) {
+            if (finalTranscript?.trim()) {
+                finalAnswer = finalTranscript.trim();
+                setAnswer(finalAnswer);
+            }
+        }
 
-              // Preserve your existing audio confidence analysis.
-              await submitAudioForConfidence(
-                  audioBlob,
-                  questionForSubmission.question,
-                  dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
-                  Boolean(dynamicQuestion)
-              );
+        const result = await axios.post(
+            ServerUrl + "/api/interview/submit-answer",
+            {
+                interviewId,
+                question: questionForSubmission.question,
+                parentQuestionId: dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
+                isFollowUp: Boolean(dynamicQuestion),
+                answer: finalAnswer,
+                timeTaken: questionForSubmission.timeLimit - timeLeft,
+                keywords: questionForSubmission.keywords || []
+            },
+            { withCredentials: true }
+        );
 
-              // Obtain the final transcription.
-              if (!manualEditRef.current) {
-                  try {
-                      const finalTranscript = await transcribeBlob(audioBlob);
+        setScore(result.data.score);
+        setTotalScore(prev => prev + result.data.score);
+        setFeedback(result.data.feedback || "");
 
-                      if (finalTranscript) {
-                          finalAnswer = finalTranscript;
-                          setAnswer(finalTranscript);
-                      }
-                  } catch (error) {
-                      console.error(
-                          "Final transcription failed:",
-                          error
-                      );
-                  }
-              }
-          }
+        if (result.data.nextQuestion && !dynamicQuestion) {
+            setDynamicQuestion({
+                id: Date.now(),
+                question: result.data.nextQuestion,
+                timeLimit: 90,
+                parentQuestionId: questions[currentIndex]._id,
+                keywords: questionForSubmission.keywords || []
+            });
 
-          // Submit the final answer for AI evaluation.
-          const result = await axios.post(
-              ServerUrl + "/api/interview/submit-answer",
-              {
-                  interviewId,
-                  question: questionForSubmission.question,
-                  parentQuestionId: dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
-                  isFollowUp: Boolean(dynamicQuestion),
-                  answer: finalAnswer,
-                  timeTaken:
-                      questionForSubmission.timeLimit - timeLeft,
-                  keywords: questionForSubmission.keywords || []
-              },
-              { withCredentials: true }
-          );
+            setFollowUpCount(prev => prev + 1);
+            setAnswer("");
+            manualEditRef.current = false;
+            setFeedback("");
+            setTimeLeft(90);
+            return;
+        }
 
-          setScore(result.data.score);
-          setTotalScore(prev => prev + result.data.score);
-
-          if (result.data.nextQuestion && !dynamicQuestion) {
-
-              setDynamicQuestion({
-                  id: Date.now(),
-                  question: result.data.nextQuestion,
-                  timeLimit: 90,
-                  parentQuestionId: questions[currentIndex]._id,
-                  keywords: questionForSubmission.keywords || []
-              });
-
-              setFollowUpCount(prev => prev + 1);
-
-              setAnswer("");
-              manualEditRef.current = false;
-
-              setFeedback("");
-              setTimeLeft(90);
-
-              setIsSubmitting(false);
-              return;
-          }
-
-          handleNext();
-          setIsSubmitting(false);
-
-      } catch (error) {
-          console.error("Answer submission failed:", error);
-          setIsSubmitting(false);
-      }
-  };
-
+        handleNext();
+    } catch (error) {
+        console.error("Answer submission failed:", error);
+    } finally {
+        setIsSubmitting(false);
+    }
+};
 
 const handleNext = async () => {
   setAnswer("");
@@ -604,8 +594,11 @@ const handleNext = async () => {
   const finishInterview = async () => {
     stopMic()
     setIsMicOn(false)
-    await endSession();    // ← finalize proctoring, wait for report before navigating away
+    await endSession();    // Finalize proctoring while confidence requests continue.
     try {
+      // Ensure all confidence results have been saved before the report is read.
+      await Promise.all([...pendingConfidenceRequestsRef.current]);
+
       const result = await axios.post(ServerUrl+ "/api/interview/finish" , { interviewId} , {withCredentials:true})
 
       console.log(result.data)
