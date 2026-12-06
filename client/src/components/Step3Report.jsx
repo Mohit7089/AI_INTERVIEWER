@@ -26,15 +26,16 @@ function Step3Report({ report }) {
     questionWiseScore = [],
   } = report;
 
-  const questionScoreData = questionWiseScore.map((score, index) => ({
-    name: `Q${index + 1}`,
-    score: score.score || 0
-  }))
-
-  const confidenceScoreData = questionWiseScore.map((q, index) => ({
-    name: `Q${index + 1}`,
-    confidence: q.audioConfidenceScore || 0,
-    label: q.audioConfidenceLabel || "n/a"
+  const allAnswerScores = questionWiseScore.flatMap((q, index) => [
+    { name: `Q${index + 1}`, score: q.score || 0, audioConfidenceScore: q.audioConfidenceScore || 0, audioConfidenceLabel: q.audioConfidenceLabel || "n/a" },
+    ...(q.followUps || []).map((f, followIndex) => ({
+      name: `Q${index + 1}-F${followIndex + 1}`, score: f.score || 0,
+      audioConfidenceScore: f.audioConfidenceScore || 0, audioConfidenceLabel: f.audioConfidenceLabel || "n/a"
+    }))
+  ]);
+  const questionScoreData = allAnswerScores.map(({ name, score }) => ({ name, score }));
+  const confidenceScoreData = allAnswerScores.map(item => ({
+    name: item.name, confidence: item.audioConfidenceScore, label: item.audioConfidenceLabel
   }));
 
   const getConfidenceLabel = (score) => {
@@ -360,7 +361,8 @@ function Step3Report({ report }) {
             </h3>
             <div className='space-y-6'>
               {questionWiseScore.map((q, i) => (
-                <div key={i} className='bg-gray-50 p-4 sm:p-6 rounded-xl sm:rounded-2xl border border-gray-200'>
+                <div key={q._id || i} className='space-y-3'>
+                <div className='bg-gray-50 p-4 sm:p-6 rounded-xl sm:rounded-2xl border border-gray-200'>
 
                   <div className='flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-4'>
                     <div>
@@ -391,6 +393,23 @@ function Step3Report({ report }) {
                     </p>
                   </div>
 
+                </div>
+                {(q.followUps || []).map((f, j) => (
+                  <div key={f._id || `${i}-${j}`} className='ml-3 sm:ml-6 bg-white p-4 sm:p-5 rounded-xl border border-emerald-200'>
+                    <div className='flex flex-col sm:flex-row sm:justify-between sm:items-start gap-3 mb-3'>
+                      <div>
+                        <p className='text-xs text-emerald-600 font-semibold mb-1'>Follow-up {j + 1} for Question {i + 1}</p>
+                        <p className='font-semibold text-gray-800 text-sm sm:text-base'>{f.question || "Follow-up question not available"}</p>
+                        {f.answer && <p className='text-sm text-gray-600 mt-2'><span className='font-semibold'>Your answer:</span> {f.answer}</p>}
+                      </div>
+                      <div className='bg-emerald-100 text-emerald-700 px-3 py-1 rounded-full font-bold text-xs sm:text-sm w-fit'>{f.score ?? 0}/10</div>
+                    </div>
+                    <div className='bg-emerald-50 border border-emerald-100 p-3 rounded-lg'>
+                      <p className='text-xs text-emerald-700 font-semibold mb-1'>AI Feedback</p>
+                      <p className='text-sm text-gray-700'>{f.feedback?.trim() || "No feedback available for this follow-up."}</p>
+                    </div>
+                  </div>
+                ))}
                 </div>
               ))}
             </div>

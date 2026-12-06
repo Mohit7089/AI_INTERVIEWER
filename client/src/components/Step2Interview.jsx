@@ -319,14 +319,15 @@ const stopLiveTranscription = () => {
   };
 
   // ── Upload the answer's audio blob for confidence analysis ─────────────
-  const submitAudioForConfidence = async (blob, questionId) => {
+  const submitAudioForConfidence = async (blob, question, parentQuestionId, isFollowUp) => {
     if (!blob || blob.size === 0) return;
     try {
       const formData = new FormData();
       formData.append("audio", blob, `answer_${Date.now()}.webm`);
       formData.append("interviewId", interviewId);
-      // formData.append("questionId", questionId);
-      formData.append("question", currentQuestion.question); 
+      formData.append("question", question);
+      if (parentQuestionId) formData.append("parentQuestionId", parentQuestionId);
+      formData.append("isFollowUp", String(isFollowUp)); 
 
       await axios.post(ServerUrl + "/api/interview/submit-audio", formData, {
         withCredentials: true
@@ -495,9 +496,11 @@ const submitAnswer = async () => {
           if (audioBlob && audioBlob.size > 0) {
 
               // Preserve your existing audio confidence analysis.
-              submitAudioForConfidence(
+              await submitAudioForConfidence(
                   audioBlob,
-                  questionForSubmission.question
+                  questionForSubmission.question,
+                  dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
+                  Boolean(dynamicQuestion)
               );
 
               // Obtain the final transcription.
@@ -524,6 +527,8 @@ const submitAnswer = async () => {
               {
                   interviewId,
                   question: questionForSubmission.question,
+                  parentQuestionId: dynamicQuestion?.parentQuestionId || questions[currentIndex]._id,
+                  isFollowUp: Boolean(dynamicQuestion),
                   answer: finalAnswer,
                   timeTaken:
                       questionForSubmission.timeLimit - timeLeft,
@@ -535,12 +540,13 @@ const submitAnswer = async () => {
           setScore(result.data.score);
           setTotalScore(prev => prev + result.data.score);
 
-          if (result.data.nextQuestion && followUpCount < 1) {
+          if (result.data.nextQuestion && !dynamicQuestion) {
 
               setDynamicQuestion({
                   id: Date.now(),
                   question: result.data.nextQuestion,
                   timeLimit: 90,
+                  parentQuestionId: questions[currentIndex]._id,
                   keywords: questionForSubmission.keywords || []
               });
 

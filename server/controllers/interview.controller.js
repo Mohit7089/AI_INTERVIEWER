@@ -28,48 +28,40 @@ const callResumeAnalyzer = async (filePath) => {
 };
 
 export const submitAudio = async (req, res) => {
-  const webmPath = req.file.path;
-  const wavPath = webmPath.replace(/\.webm$/, ".wav");
+  const webmPath = req.file?.path;
+  const wavPath = webmPath?.replace(/\.webm$/, ".wav");
   try {
-    const { interviewId, question } = req.body;
-
+    const { interviewId, question, parentQuestionId, isFollowUp } = req.body;
+    if (!webmPath) return res.status(400).json({ success: false, message: "Audio file is required" });
     await new Promise((resolve, reject) => {
-      ffmpeg(webmPath)
-        .toFormat("wav")
-        .audioFrequency(22050)
-        .on("end", resolve)
-        .on("error", reject)
-        .save(wavPath);
+      ffmpeg(webmPath).toFormat("wav").audioFrequency(22050)
+        .on("end", resolve).on("error", reject).save(wavPath);
     });
-
     const form = new FormData();
     form.append("audio", fs.createReadStream(wavPath));
-    form.append("question_id", question); // fixed: was `questionId` (undefined)
-
-    const { data } = await axios.post(
-      `${process.env.CONFIDENCE_API_URL}/analyse`,
-      form,
-      { headers: form.getHeaders() }
-    );
-    // console.log("🎙️ Confidence result:", data);      // DEBUGGING the api result
-
+    form.append("question_id", question || "interview-answer");
+    const { data } = await axios.post(`${process.env.CONFIDENCE_API_URL}/analyse`, form, { headers: form.getHeaders() });
     const interview = await Interview.findById(interviewId);
-    const dbQuestion = interview.questions.find(
-      q => q.question.trim() === question.trim()
-    );
-    // console.log("🔍 dbQuestion found?", !!dbQuestion, "| looking for:", question);
-    if (dbQuestion) {
-      dbQuestion.audioConfidenceLabel = data.predicted_label;
-      dbQuestion.audioConfidenceScore = data.confidence_score * 10;
-      await interview.save();
+    if (!interview) return res.status(404).json({ success: false, message: "Interview not found" });
+    const parent = parentQuestionId
+      ? interview.questions.id(parentQuestionId)
+      : interview.questions.find(q => q.question?.trim() === question?.trim());
+    if (parent && (isFollowUp === "true" || isFollowUp === true)) {
+      const followUp = parent.followUps.find(f => f.question?.trim() === question?.trim());
+      if (followUp) {
+        followUp.audioConfidenceLabel = data.predicted_label;
+        followUp.audioConfidenceScore = Number(data.confidence_score || 0) * 10;
+      }
+    } else if (parent) {
+      parent.audioConfidenceLabel = data.predicted_label;
+      parent.audioConfidenceScore = Number(data.confidence_score || 0) * 10;
     }
-
-    res.status(200).json({ success: true, confidence: data });
+    if (parent) await interview.save();
+    return res.status(200).json({ success: true, confidence: data });
   } catch (err) {
     console.error("Confidence analysis failed:", err.message);
-    res.status(500).json({ success: false, message: "Audio analysis failed" });
+    return res.status(500).json({ success: false, message: "Audio analysis failed" });
   } finally {
-    // Always clean up, whether the request succeeded or failed
     if (webmPath) fs.unlink(webmPath, () => {});
     if (wavPath) fs.unlink(wavPath, () => {});
   }
@@ -460,305 +452,133 @@ Make questions based on the candidate's role, experience,interviewMode, projects
 }
 
 
-// export const submitAnswer = async (req, res) => {
-//   try {
-//     const { interviewId, questionIndex, answer, timeTaken } = req.body
-
-//     const interview = await Interview.findById(interviewId)
-//     const question = interview.questions[questionIndex]
-
-//     // If no answer
-//     if (!answer) {
-//       question.score = 0;
-//       question.feedback = "You did not submit an answer.";
-//       question.answer = "";
-
-//       await interview.save();
-
-//       return res.json({
-//         feedback: question.feedback
-//       });
-//     }
-
-//     // If time exceeded
-//     if (timeTaken > question.timeLimit) {
-//       question.score = 0;
-//       question.feedback = "Time limit exceeded. Answer not evaluated.";
-//       question.answer = answer;
-
-//       await interview.save();
-
-//       return res.json({
-//         feedback: question.feedback
-//       });
-//     }
-
-
-//     const messages = [
-//       {
-//         role: "system",
-//         content: `
-// You are a professional human interviewer evaluating a candidate's answer in a real interview.
-
-// Evaluate naturally and fairly, like a real person would.
-
-// Score the answer in these areas (0 to 10):
-
-// 1. Confidence – Does the answer sound clear, confident, and well-presented?
-// 2. Communication – Is the language simple, clear, and easy to understand?
-// 3. Correctness – Is the answer accurate, relevant, and complete?
-
-// Rules:
-// - Be realistic and unbiased.
-// - Do not give random high scores.
-// - If the answer is weak, score low.
-// - If the answer is strong and detailed, score high.
-// - Consider clarity, structure, and relevance.
-
-// Calculate:
-// finalScore = average of confidence, communication, and correctness (rounded to nearest whole number).
-
-// Feedback Rules:
-// - Write natural human feedback.
-// - 10 to 15 words only.
-// - Sound like real interview feedback.
-// - Can suggest improvement if needed.
-// - Do NOT repeat the question.
-// - Do NOT explain scoring.
-// - Keep tone professional and honest.
-
-// Return ONLY valid JSON in this format:
-
-// {
-//   "confidence": number,
-//   "communication": number,
-//   "correctness": number,
-//   "finalScore": number,
-//   "feedback": "short human feedback"
-// }
-// `
-//       }
-//       ,
-//       {
-//         role: "user",
-//         content: `
-// Question: ${question.question}
-// Answer: ${answer}
-// `
-//       }
-//     ];
-
-
-//     const aiResponse = await askAi(messages)
-
-
-//     const parsed = JSON.parse(aiResponse);
-
-//     question.answer = answer;
-//     question.confidence = parsed.confidence;
-//     question.communication = parsed.communication;
-//     question.correctness = parsed.correctness;
-//     question.score = parsed.finalScore;
-//     question.feedback = parsed.feedback;
-//     await interview.save();
-
-
-//     return res.status(200).json({feedback :parsed.feedback})
-//   } catch (error) {
-//     return res.status(500).json({message:`failed to submit answer ${error}`})
-
-//   }
-// }
-
-
 export const submitAnswer = async (req, res) => {
   try {
-    const { interviewId, question, answer, timeTaken, keywords } = req.body;
-
+    const { interviewId, question, answer, timeTaken, parentQuestionId, isFollowUp = false } = req.body;
     const interview = await Interview.findById(interviewId);
+    if (!interview) return res.status(404).json({ message: "Interview not found" });
 
-    const dbQuestion = interview.questions.find(
-      q => q.question.trim() === question.trim()
-    );
+    const parent = parentQuestionId
+      ? interview.questions.id(parentQuestionId)
+      : interview.questions.find(q => q.question?.trim() === question?.trim());
+    if (!parent) return res.status(404).json({ message: "Interview question not found" });
 
-    if (!answer) {
-      return res.json({
-        score: 0,
-        feedback: "You did not submit an answer."
-      });
+    const isFollowUpAnswer = isFollowUp === true || isFollowUp === "true";
+    const target = isFollowUpAnswer
+      ? parent.followUps.find(f => f.question?.trim() === question?.trim())
+      : parent;
+    if (!target) return res.status(404).json({ message: "Follow-up question not found" });
+
+    if (!answer?.trim()) {
+      target.answer = "";
+      target.score = 0;
+      target.feedback = "You did not submit an answer.";
+      await interview.save();
+      return res.json({ score: 0, feedback: target.feedback, nextQuestion: null });
+    }
+    if (timeTaken > (target.timeLimit || (isFollowUpAnswer ? 90 : 60))) {
+      target.answer = answer;
+      target.score = 0;
+      target.feedback = "Time limit exceeded.";
+      await interview.save();
+      return res.json({ score: 0, feedback: target.feedback, nextQuestion: null });
     }
 
-    if (dbQuestion && timeTaken > (dbQuestion.timeLimit || 60)) {
-      return res.json({
-        score: 0,
-        feedback: "Time limit exceeded."
-      });
-    }
-
-    const prompt = `
-Evaluate this interview answer out of 10.
-
+    const prompt = `Evaluate this interview answer out of 10.
 Question: ${question}
 Answer: ${answer}
-
-Be fair. Consider:
-- correctness
-- clarity
-- depth
-
-Return JSON:
-{
-  "score": number,
-  "feedback": "text"
-}
-`;
-
-    // ── Call 1: score + feedback (the one that gets saved to DB) ─────────
-    let aiResponse;
+Consider correctness, clarity, relevance and depth.
+Return ONLY JSON: {"score": number, "feedback": "concise feedback"}.`;
+    let result = { score: 0, feedback: "Could not evaluate this answer." };
     try {
-      aiResponse = await askAi([{ role: "user", content: prompt }]);
+      const raw = await askAi([{ role: "user", content: prompt }]);
+      const parsed = JSON.parse((raw || "").replace(/```json|```/g, "").trim());
+      result.score = Math.max(0, Math.min(10, Number(parsed.score) || 0));
+      result.feedback = String(parsed.feedback || result.feedback);
     } catch (err) {
-      console.log("🔥 askAi() (score/feedback) threw:", err.message);
-      aiResponse = null;
+      console.error("Answer evaluation failed:", err.message);
     }
 
-    let parsed = { score: 0, feedback: "Could not evaluate this answer." };
-    if (aiResponse) {
-      const cleanResponse = aiResponse.replace(/```json|```/g, "").trim();
+    target.answer = answer;
+    target.score = result.score;
+    target.feedback = result.feedback;
+    target.confidence = result.score;
+    target.communication = result.score;
+    target.correctness = result.score;
+    if (isFollowUpAnswer) target.timeTaken = Number(timeTaken || 0);
+    await interview.save();
+
+    let nextQuestion = null;
+    // At most one follow-up is generated for each main question.
+    if (!isFollowUpAnswer && parent.followUps.length === 0) {
       try {
-        parsed = JSON.parse(cleanResponse);
-      } catch (parseErr) {
-        console.log("⚠️ JSON parse failed. Raw response was:", aiResponse);
+        const generated = await askAi([{
+          role: "user",
+          content: `Based on this interview question and candidate answer, ask ONE relevant follow-up question. Return only the question.
+Question: ${question}
+Answer: ${answer}`
+        }]);
+        nextQuestion = (generated || "").replace(/```/g, "").trim().replace(/^["']|["']$/g, "");
+        if (nextQuestion) {
+          parent.followUps.push({ question: nextQuestion, timeLimit: 90 });
+          await interview.save();
+        } else {
+          nextQuestion = null;
+        }
+      } catch (err) {
+        console.error("Follow-up generation failed:", err.message);
       }
     }
-
-    const result = {
-      score: parsed.score,
-      feedback: parsed.feedback
-    };
-
-    // ✅ SAVE TO DB IMMEDIATELY — this must not depend on the two calls below.
-    // Previously this save happened after the follow-up/duplicate-feedback
-    // calls, so if either of those threw, the score/feedback above was
-    // silently lost even though it was already computed successfully.
-    if (dbQuestion) {
-      dbQuestion.answer = answer;
-      dbQuestion.score = result.score;
-      dbQuestion.feedback = result.feedback;
-
-      dbQuestion.confidence = result.score;
-      dbQuestion.communication = result.score;
-      dbQuestion.correctness = result.score;
-
-      await interview.save();
-    }
-
-    // ── Call 2: duplicate one-sentence feedback (non-critical) ───────────
-    let aiFeedback = result.feedback;
-    try {
-      const feedbackPrompt = `
-Give short interview feedback (1 sentence):
-
-Question: ${question}
-Answer: ${answer}
-`;
-      aiFeedback = await askAi([{ role: "user", content: feedbackPrompt }]);
-    } catch (err) {
-      console.log("⚠️ Duplicate feedback call failed:", err.message);
-      // fall back to the feedback we already saved above
-    }
-
-    // ── Call 3: follow-up question (non-critical) ─────────────────────────
-    let nextQuestion = null;
-    try {
-      const followUpPrompt = `
-Based on this answer:
-
-"${answer}"
-
-Ask ONE follow-up interview question.
-`;
-      nextQuestion = await askAi([{ role: "user", content: followUpPrompt }]);
-    } catch (err) {
-      console.log("⚠️ Follow-up question call failed:", err.message);
-      // nextQuestion stays null — frontend already treats falsy nextQuestion
-      // as "no follow-up", so this fails gracefully
-    }
-
-    return res.status(200).json({
-      feedback: aiFeedback,
-      score: result.score,
-      nextQuestion
-    });
-
+    return res.status(200).json({ score: result.score, feedback: result.feedback, nextQuestion });
   } catch (error) {
-    console.log("🔥 ERROR:", error);
-    return res.status(500).json({
-      message: `failed to submit answer ${error}`
-    });
+    console.error("submitAnswer error:", error);
+    return res.status(500).json({ message: `failed to submit answer ${error.message}` });
   }
 };
 
 
 export const finishInterview = async (req, res) => {
   try {
-    const {
-  interviewId,
-} = req.body;
-
+    const { interviewId } = req.body;
     const interview = await Interview.findById(interviewId);
+    if (!interview) return res.status(404).json({ message: "Interview not found" });
 
-    const questions = interview.questions;
-
-    // ✅ calculate scores
-    let total = 0;
-    let confidence = 0;
-    let communication = 0;
-    let correctness = 0;
-    let audioConfidence = 0;
-
-    questions.forEach(q => {
-      total += q.score || 0;
-      confidence += q.confidence || 0;
-      communication += q.communication || 0;
-      correctness += q.correctness || 0;
-      audioConfidence += q.audioConfidenceScore || 0; 
-    });
-
-    const finalScore = (total / questions.length).toFixed(1);
-
-    // ✅ average skills
-    confidence = Math.round(confidence / questions.length);
-    communication = Math.round(communication / questions.length);
-    correctness = Math.round(correctness / questions.length);
-    audioConfidence = Number((audioConfidence / questions.length).toFixed(2));
-
-    // ✅ format for frontend
-    const questionWiseScore = questions.map(q => ({
+    const answers = interview.questions.flatMap(q => [q, ...(q.followUps || [])]);
+    const avg = key => answers.length
+      ? answers.reduce((sum, item) => sum + (Number(item[key]) || 0), 0) / answers.length
+      : 0;
+    const audioAnswers = answers.filter(item => Boolean(item.audioConfidenceLabel));
+    const questionWiseScore = interview.questions.map(q => ({
+      _id: q._id,
       question: q.question,
-      score: q.score,
-      feedback: q.feedback,
+      answer: q.answer || "",
+      score: q.score || 0,
+      feedback: q.feedback || "",
       audioConfidenceScore: q.audioConfidenceScore || 0,
       audioConfidenceLabel: q.audioConfidenceLabel || null,
+      followUps: (q.followUps || []).map(f => ({
+        _id: f._id, question: f.question, answer: f.answer || "",
+        score: f.score || 0, feedback: f.feedback || "",
+        audioConfidenceScore: f.audioConfidenceScore || 0,
+        audioConfidenceLabel: f.audioConfidenceLabel || null,
+      })),
     }));
 
-    // ✅ save
+    const finalScore = Number(avg("score").toFixed(1));
+    const confidence = Number(avg("confidence").toFixed(1));
+    const communication = Number(avg("communication").toFixed(1));
+    const correctness = Number(avg("correctness").toFixed(1));
+    const audioConfidence = audioAnswers.length
+      ? Number((audioAnswers.reduce((sum, item) => sum + Number(item.audioConfidenceScore || 0), 0) / audioAnswers.length).toFixed(2))
+      : 0;
+
     interview.finalScore = finalScore;
+    interview.status = "completed";
     await interview.save();
-
-    // ✅ RESPONSE MATCHING YOUR UI
-    return res.json({
-  finalScore,
-  confidence,
-  communication,
-  correctness,
-  audioConfidence,
-  questionWiseScore,
-});
-
+    return res.json({ finalScore, confidence, communication, correctness, audioConfidence, questionWiseScore });
   } catch (error) {
-    console.log(error);
-    res.status(500).json({ message: error.message });
+    console.error("finishInterview error:", error);
+    return res.status(500).json({ message: error.message });
   }
 };
 
@@ -776,54 +596,27 @@ export const getMyInterviews = async (req,res) => {
   }
 }
 
-export const getInterviewReport = async (req,res) => {
+export const getInterviewReport = async (req, res) => {
   try {
-    const interview = await Interview.findById(req.params.id)
-
-    if (!interview) {
-      return res.status(404).json({ message: "Interview not found" });
-    }
-
-
-    const totalQuestions = interview.questions.length;
-
-    let totalConfidence = 0;
-    let totalCommunication = 0;
-    let totalCorrectness = 0;
-    let totalAudioConfidence = 0;
-
-    interview.questions.forEach((q) => {
-      totalConfidence += q.confidence || 0;
-      totalCommunication += q.communication || 0;
-      totalCorrectness += q.correctness || 0;
-      totalAudioConfidence += q.audioConfidenceScore || 0;
+    const interview = await Interview.findById(req.params.id);
+    if (!interview) return res.status(404).json({ message: "Interview not found" });
+    const answers = interview.questions.flatMap(q => [q, ...(q.followUps || [])]);
+    const avg = key => answers.length
+      ? answers.reduce((sum, item) => sum + (Number(item[key]) || 0), 0) / answers.length
+      : 0;
+    const audioAnswers = answers.filter(item => Boolean(item.audioConfidenceLabel));
+    const audioConfidence = audioAnswers.length
+      ? audioAnswers.reduce((sum, item) => sum + Number(item.audioConfidenceScore || 0), 0) / audioAnswers.length
+      : 0;
+    return res.json({
+      finalScore: interview.finalScore || Number(avg("score").toFixed(1)),
+      confidence: Number(avg("confidence").toFixed(1)),
+      communication: Number(avg("communication").toFixed(1)),
+      correctness: Number(avg("correctness").toFixed(1)),
+      audioConfidence: Number(audioConfidence.toFixed(2)),
+      questionWiseScore: interview.questions,
     });
-    const avgConfidence = totalQuestions
-      ? totalConfidence / totalQuestions
-      : 0;
-
-    const avgCommunication = totalQuestions
-      ? totalCommunication / totalQuestions
-      : 0;
-
-    const avgCorrectness = totalQuestions
-      ? totalCorrectness / totalQuestions
-      : 0;
-
-    const avgAudioConfidence = totalQuestions
-      ? totalAudioConfidence / totalQuestions 
-      : 0;
-
-       return res.json({
-      finalScore: interview.finalScore,
-      confidence: Number(avgConfidence.toFixed(1)),
-      communication: Number(avgCommunication.toFixed(1)),
-      correctness: Number(avgCorrectness.toFixed(1)),
-      audioConfidence: Number(avgAudioConfidence.toFixed(2)), 
-      questionWiseScore: interview.questions
-    });
-
   } catch (error) {
-    return res.status(500).json({message:`failed to find currentUser Interview report ${error}`})
+    return res.status(500).json({ message: `failed to find currentUser Interview report ${error.message}` });
   }
-}
+};
